@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "exported_at": 1795975709,
+  "exported_at": 1796062110,
   "pipes": [
     {
       "type": "manual",
@@ -18,7 +18,7 @@
         "feed_url": "http://127.0.0.1:9002/36kr/news/latest"
       },
       "domain": null,
-      "enabled": 1,
+      "enabled": 0,
       "fetch_interval_min": 30,
       "category": "科技媒体"
     },
