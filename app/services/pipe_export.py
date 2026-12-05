@@ -7,6 +7,7 @@ JSON 是导出/导入的通用交换格式(导入见 pipe_import);内容大类�
 """
 
 import json
+import os
 import subprocess
 import threading
 import time
@@ -131,12 +132,27 @@ def _git(args: list[str], timeout: int = 15, check: bool = True):
     return proc
 
 
+def _export_git_enabled() -> bool:
+    """PIPES_EXPORT_GIT=1/true(大小写不敏感)才允许 git 导出,默认关闭。
+
+    多机部署时每台都会跑本服务,默认关闭避免开发机与生产机互相
+    commit/push docs/pipes.json(两机 DB 配置分叉后反复 rebase 冲突)。
+    生产机在 .env 显式开启。
+    """
+    return os.environ.get("PIPES_EXPORT_GIT", "").strip().lower() in ("1", "true")
+
+
 def run_export(db: Session, trigger: str = "manual") -> None:
     """生成 + git 同步(同步执行,由 maybe_start_export 放在后台线程调用)。"""
     log = RunLog(kind="export", trigger=trigger, status="running",
                  total=1, processed=0, created_at=int(time.time()))
     db.add(log)
     db.commit()
+    if not _export_git_enabled():
+        log.status = "done"
+        log.error = "PIPES_EXPORT_GIT 未开启,跳过 git 导出"
+        db.commit()
+        return
     try:
         branch = _git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
         if branch != "main":
