@@ -143,6 +143,8 @@ class _R:
 class TestRunExport:
     def _monkey_git(self, monkeypatch, tmp_path, branch="main", staged_change=1,
                     calls=None):
+        monkeypatch.setenv("PIPES_EXPORT_GIT", "1")
+
         def fake_run(args, **kw):
             cmd = " ".join(args)
             if calls is not None:
@@ -189,7 +191,51 @@ class TestRunExport:
         assert log.status == "cancelled"
         assert "main" in (log.error or "")
 
+    def test_gate_closed_by_default_skips_git(self, db_session, monkeypatch,
+                                              tmp_path):
+        calls = []
+        self._monkey_git(monkeypatch, tmp_path, calls=calls)
+        monkeypatch.delenv("PIPES_EXPORT_GIT")
+        _pipe(db_session, "rss", "源A", {"feed_url": "https://a.com/f"})
+        db_session.commit()
+
+        pe.run_export(db_session, trigger="manual")
+
+        assert calls == []  # 连分支检测都没跑
+        assert not (tmp_path / "docs" / "pipes.json").exists()
+        log = db_session.query(RunLog).filter(RunLog.kind == "export").one()
+        assert log.status == "done"
+        assert "PIPES_EXPORT_GIT" in (log.error or "")
+
+    def test_gate_explicit_zero_skips_git(self, db_session, monkeypatch,
+                                          tmp_path):
+        calls = []
+        self._monkey_git(monkeypatch, tmp_path, calls=calls)
+        monkeypatch.setenv("PIPES_EXPORT_GIT", "0")
+
+        pe.run_export(db_session, trigger="auto")
+
+        assert calls == []
+        log = db_session.query(RunLog).filter(RunLog.kind == "export").one()
+        assert log.status == "done"
+        assert "PIPES_EXPORT_GIT" in (log.error or "")
+
+    def test_gate_accepts_true_case_insensitive(self, db_session, monkeypatch,
+                                                tmp_path):
+        calls = []
+        self._monkey_git(monkeypatch, tmp_path, calls=calls)
+        monkeypatch.setenv("PIPES_EXPORT_GIT", "True")
+        _pipe(db_session, "rss", "源A", {"feed_url": "https://a.com/f"})
+        db_session.commit()
+
+        pe.run_export(db_session, trigger="manual")
+
+        assert any("commit" in c for c in calls)
+        assert any(c.startswith("git push") for c in calls)
+
     def test_push_failure_recorded(self, db_session, monkeypatch, tmp_path):
+        monkeypatch.setenv("PIPES_EXPORT_GIT", "1")
+
         def fake_run(args, **kw):
             cmd = " ".join(args)
             if "rev-parse" in cmd:
