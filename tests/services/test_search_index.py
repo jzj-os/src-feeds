@@ -183,6 +183,18 @@ class TestLifecycle:
         idx = si.load_or_build(corpus, str(d))
         assert idx.size == 3
 
+    def test_async_rebuild_returns_stale_index_without_blocking(
+            self, corpus, tmp_path, monkeypatch):
+        """生产异步语义:脏标记下 maybe_rebuild 立即用旧索引应答,不阻塞等
+        后台构建(新文档要等构建完成才可见,见 maybe_rebuild docstring)。"""
+        d = str(tmp_path / "idx")
+        si.build_index(corpus, d)  # 磁盘上的旧索引(不含新文档)
+        si.mark_dirty()
+        monkeypatch.delenv("SEARCH_INDEX_SYNC_BUILD", raising=False)
+        monkeypatch.setattr(si, "_kick_builder", lambda *a, **k: None)
+        idx = si.maybe_rebuild(corpus, d)
+        assert idx.size == 3  # 旧索引立即返回;绝不等待重建
+
     def test_safe_rebuild_swallows_errors(self, corpus, tmp_path, monkeypatch):
         d = str(tmp_path / "idx")
         monkeypatch.setattr(si, "build_index",
