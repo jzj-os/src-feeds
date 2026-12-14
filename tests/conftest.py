@@ -21,6 +21,13 @@ def _isolate_proxy_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _sync_search_index_build(monkeypatch):
+    """检索索引生命周期测试走进程内同步重建:后台子进程构建无法访问
+    测试的内存 SQLite 会话(生产异步语义见 search_index.maybe_rebuild)。"""
+    monkeypatch.setenv("SEARCH_INDEX_SYNC_BUILD", "1")
+
+
 @pytest.fixture()
 def db_session():
     """每个测试独立的内存 SQLite,与 data/feed-curator.db 完全隔离。
