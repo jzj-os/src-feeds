@@ -30,11 +30,20 @@ _llm_client = None
 def _get_llm():
     global _llm_client
     if _llm_client is None:
-        api_key = os.environ.get("DEEPSEEK_API_KEY", "")
+        # 供应商可切换:LLM_API_KEY/LLM_BASE_URL/LLM_MODEL 任一 OpenAI
+        # chat/completions 兼容端点;DEEPSEEK_API_KEY 保留作兼容旧部署的
+        # key 槽位(两者都在时 LLM_API_KEY 优先)。
+        api_key = os.environ.get("LLM_API_KEY", "") or os.environ.get(
+            "DEEPSEEK_API_KEY", "")
         if not api_key:
             return None
         from app.ai.client import LLMClient
-        _llm_client = LLMClient(api_key=api_key)
+        _llm_client = LLMClient(
+            api_key=api_key,
+            base_url=os.environ.get("LLM_BASE_URL") or "https://api.deepseek.com/v1",
+            model=os.environ.get("LLM_MODEL") or "deepseek-chat",
+            thinking_disabled=os.environ.get("LLM_DISABLE_THINKING", "") == "1",
+        )
     return _llm_client
 
 
@@ -105,7 +114,7 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(_run_fetch_cycle, "interval", seconds=60, id="fetcher")
     scheduler.add_job(_run_analyze_cycle, "interval", seconds=300, id="analyzer")
     scheduler.start()
-    llm_status = "已配置" if _get_llm() else "未配置 DEEPSEEK_API_KEY"
+    llm_status = "已配置" if _get_llm() else "未配置 LLM_API_KEY/DEEPSEEK_API_KEY"
     print(f"[feed-curator] 启动完成，调度器已运行，AI判定: {llm_status}")
     # 挂载式 streamable-http 必须在父应用 lifespan 内启动其 session manager，
     # 否则 /mcp 端点不工作。
