@@ -8,6 +8,7 @@
 - 启动清僵尸:init_db 把残留 running 的判定任务标为 failed。
 """
 
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,9 @@ from app.ai import analyzer
 from app.db import SessionLocal
 from app.models import RunLog
 
-MAX_WORKERS = 5
+# 并行调 LLM 的 worker 数:共享/限额型端点(如智谱 coding 套餐)并发 5
+# 会触发 429 限流,可按供应商用 LLM_MAX_WORKERS 调低。
+MAX_WORKERS = int(os.environ.get("LLM_MAX_WORKERS", "5"))
 
 _start_lock = threading.Lock()
 _cancel_flags: dict[int, threading.Event] = {}
