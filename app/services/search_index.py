@@ -29,7 +29,9 @@ from app.models import Article, Doc, Paper, Repo
 log = logging.getLogger(__name__)
 
 DEFAULT_INDEX_DIR = os.environ.get("SEARCH_INDEX_DIR", "data/search_index")
-PREVIEW_CHARS = 4000  # 正文/README 进索引的预览上限,控制体积与内存
+# 正文/README 进索引的预览上限,控制体积与内存。生产 v2 语料 5 万+ 文档
+# 按 4000 字预览全量分词会把构建进程 OOM(SIGKILL),可用环境变量调低。
+PREVIEW_CHARS = int(os.environ.get("SEARCH_PREVIEW_CHARS", "4000"))
 
 # 常用虚词/口语停用词默认兜底:词面检索里只会造成全员误命中(如「的」
 # 出现在几乎每篇文档),对区分性毫无贡献。取最小集合,宁缺勿滥——误杀
@@ -167,12 +169,18 @@ class SearchIndex:
 
 
 def build_index(db, index_dir: str = DEFAULT_INDEX_DIR) -> SearchIndex:
-    """全量重建:读库 → 组装语料 → BM25 建索引 → 落盘。3k 语料秒级。"""
+    """全量重建:读库 → 组装语料 → BM25 建索引 → 落盘。
+
+    token 用 sys.intern 去重:几万文档 × 数千 token 的场景下,jieba 每次
+    切分都返回新 str 对象,不去重时同一词面在内存里存上亿份,直接把构建
+    进程 OOM(生产实测 2026-12-14);去重后只存词表一份,token 列表退化为
+    指针数组。
+    """
     docs = db.query(Doc).order_by(Doc.id).all()
     doc_ids: list[int] = []
     corpus_tokens: list[list[str]] = []
     for doc in docs:
-        toks = tokenize(doc_text(db, doc))
+        toks = [sys.intern(t) for t in tokenize(doc_text(db, doc))]
         if not toks:
             continue
         doc_ids.append(doc.id)
@@ -270,9 +278,13 @@ def _kick_builder(index_dir: str) -> None:
         return
     _last_kick = time.time()
     try:
+        # 子进程输出落盘(DEVNULL 会吞掉 OOM/构建失败的唯一线索)
+        log_path = os.path.join(index_dir, "builder.log")
+        os.makedirs(index_dir, exist_ok=True)
+        build_log = open(log_path, "ab")
         _builder_proc = subprocess.Popen(
             [sys.executable, "-m", "app.services.index_builder", index_dir],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdout=build_log, stderr=subprocess.STDOUT,
         )
         log.info("检索索引后台构建已启动 (pid=%s)", _builder_proc.pid)
     except OSError as e:
