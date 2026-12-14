@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 
 import httpx
@@ -46,9 +47,21 @@ class LLMClient:
             # 智谱 GLM 系列支持;其他供应商遇到未知字段一般忽略,
             # 报 400 时把 LLM_DISABLE_THINKING 置 0 即可回退。
             payload["thinking"] = {"type": "disabled"}
+        # 429/5xx 指数退避重试:共享/限额型端点(如智谱 coding 套餐)在
+        # 判定任务并发下会限流,失败文档退避后重试比直接记失败划算。
+        delays = (2.0, 8.0, 30.0)
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
+            for attempt, delay in enumerate((None,) + delays):
+                if delay is not None:
+                    time.sleep(delay)
+                resp = client.post(url, json=payload, headers=headers)
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code in (429, 500, 502, 503, 504) \
+                            and attempt < len(delays):
+                        continue
+                    raise
             data = resp.json()
         return data["choices"][0]["message"]["content"].strip()
 
@@ -80,8 +93,13 @@ class LLMClient:
             {"role": "user", "content": prompt},
         ]
         try:
-            raw = self.chat(messages, max_tokens=2000)   # 800 会截断中文 JSON(summary+keypoints)
-            data = _parse_json(raw)
+            try:
+                raw = self.chat(messages, max_tokens=2000)   # 800 会截断中文 JSON(summary+keypoints)
+                data = _parse_json(raw)
+            except json.JSONDecodeError:
+                # 偶发残缺 JSON(截断/串入多余文字)重问一次;连续两次坏结果才判失败
+                raw = self.chat(messages, max_tokens=2000)
+                data = _parse_json(raw)
         except (json.JSONDecodeError, httpx.HTTPError, KeyError) as e:
             print(f"[ai] 判定失败: {type(e).__name__}: {e}")
             return None
