@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 
 import httpx
@@ -7,17 +8,27 @@ PROMPT_VERSION = "v1"
 
 
 class LLMClient:
+    """OpenAI chat/completions 兼容客户端。
+
+    默认指向 DeepSeek;通过 LLM_BASE_URL / LLM_MODEL / LLM_DISABLE_THINKING
+    环境变量可切换任意兼容供应商(如智谱 GLM openai 端点)。推理型模型
+    (GLM 5.x 等)会先输出 reasoning_content 再给正文,固定 max_tokens 下
+    容易把预算烧在思考里导致 JSON 截断,用 thinking_disabled 关闭。
+    """
+
     def __init__(
         self,
         api_key: str,
         base_url: str = "https://api.deepseek.com/v1",
         model: str = "deepseek-chat",
         timeout: float = 60.0,
+        thinking_disabled: bool = False,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.thinking_disabled = thinking_disabled
 
     def chat(self, messages: list[dict[str, str]], temperature: float = 0.3,
              max_tokens: int = 800) -> str:
@@ -32,9 +43,25 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if self.thinking_disabled:
+            # 智谱 GLM 系列支持;其他供应商遇到未知字段一般忽略,
+            # 报 400 时把 LLM_DISABLE_THINKING 置 0 即可回退。
+            payload["thinking"] = {"type": "disabled"}
+        # 429/5xx 指数退避重试:共享/限额型端点(如智谱 coding 套餐)在
+        # 判定任务并发下会限流,失败文档退避后重试比直接记失败划算。
+        delays = (2.0, 8.0, 30.0)
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
+            for attempt, delay in enumerate((None,) + delays):
+                if delay is not None:
+                    time.sleep(delay)
+                resp = client.post(url, json=payload, headers=headers)
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code in (429, 500, 502, 503, 504) \
+                            and attempt < len(delays):
+                        continue
+                    raise
             data = resp.json()
         return data["choices"][0]["message"]["content"].strip()
 
@@ -66,8 +93,13 @@ class LLMClient:
             {"role": "user", "content": prompt},
         ]
         try:
-            raw = self.chat(messages, max_tokens=2000)   # 800 会截断中文 JSON(summary+keypoints)
-            data = _parse_json(raw)
+            try:
+                raw = self.chat(messages, max_tokens=2000)   # 800 会截断中文 JSON(summary+keypoints)
+                data = _parse_json(raw)
+            except json.JSONDecodeError:
+                # 偶发残缺 JSON(截断/串入多余文字)重问一次;连续两次坏结果才判失败
+                raw = self.chat(messages, max_tokens=2000)
+                data = _parse_json(raw)
         except (json.JSONDecodeError, httpx.HTTPError, KeyError) as e:
             print(f"[ai] 判定失败: {type(e).__name__}: {e}")
             return None
