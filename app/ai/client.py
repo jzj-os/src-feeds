@@ -7,17 +7,27 @@ PROMPT_VERSION = "v1"
 
 
 class LLMClient:
+    """OpenAI chat/completions 兼容客户端。
+
+    默认指向 DeepSeek;通过 LLM_BASE_URL / LLM_MODEL / LLM_DISABLE_THINKING
+    环境变量可切换任意兼容供应商(如智谱 GLM openai 端点)。推理型模型
+    (GLM 5.x 等)会先输出 reasoning_content 再给正文,固定 max_tokens 下
+    容易把预算烧在思考里导致 JSON 截断,用 thinking_disabled 关闭。
+    """
+
     def __init__(
         self,
         api_key: str,
         base_url: str = "https://api.deepseek.com/v1",
         model: str = "deepseek-chat",
         timeout: float = 60.0,
+        thinking_disabled: bool = False,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.thinking_disabled = thinking_disabled
 
     def chat(self, messages: list[dict[str, str]], temperature: float = 0.3,
              max_tokens: int = 800) -> str:
@@ -32,6 +42,10 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if self.thinking_disabled:
+            # 智谱 GLM 系列支持;其他供应商遇到未知字段一般忽略,
+            # 报 400 时把 LLM_DISABLE_THINKING 置 0 即可回退。
+            payload["thinking"] = {"type": "disabled"}
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.post(url, json=payload, headers=headers)
             resp.raise_for_status()
