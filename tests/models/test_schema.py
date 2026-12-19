@@ -215,6 +215,13 @@ class TestDialectCompatibility:
         ddl = str(CreateTable(Doc.metadata.tables["doc"]).compile(dialect=mysql.dialect()))
         assert "LONGTEXT" not in ddl  # doc 表不该有长文本列
 
+    def test_analysis_has_covering_index_for_latest_ok(self):
+        # 202612190050 hotfix 固化:latest_ok_analysis_ids 的 GROUP BY doc_id
+        # 需 (doc_id, status, id) 覆盖索引走 loose index scan(1456 万行 >300s → 6.55s)
+        indexes = {ix.name: [c.name for c in ix.columns]
+                   for ix in Doc.metadata.tables["analysis"].indexes}
+        assert indexes.get("idx_analysis_doc_status_id") == ["doc_id", "status", "id"]
+
 
 class TestRunLogAndSuggestion:
     def test_run_log_insert(self, db_session):

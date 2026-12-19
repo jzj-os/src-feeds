@@ -12,6 +12,10 @@ class Analysis(Base):
     __tablename__ = "analysis"
     __table_args__ = (
         Index("idx_analysis_doc_created", "doc_id", "created_at"),
+        # 覆盖索引：latest_ok_analysis_ids 的 GROUP BY doc_id（status='ok' 过滤）
+        # 走 loose index scan。1456 万行实测 >300s → 6.55s（202612190050 hotfix）。
+        # 含主键 id 作尾列，让 MAX(id) 不回表。
+        Index("idx_analysis_doc_status_id", "doc_id", "status", "id"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
